@@ -2046,6 +2046,17 @@ class InGameCompanionBridge:
         self.swap_event = threading.Event()
         state = load_state()
         focus_artists, focus_tags = get_curated_focus_catalog(state)
+        startup_logs = ["Companion connected. Press R for Hub or S to Search."]
+        startup_text = "Ready"
+        if _LAST_UPDATE_INFO:
+            if _LAST_UPDATE_INFO.get("updated"):
+                short_sha = (_LAST_UPDATE_INFO.get("new_sha") or "")[:8]
+                startup_logs.append(f"[Updater] Auto-updated Simply Love fork to {short_sha}.")
+                startup_text = f"Updated fork to {short_sha}!"
+            if _LAST_UPDATE_INFO.get("itgmania_update_notice"):
+                startup_logs.append(f"[Updater] {_LAST_UPDATE_INFO['itgmania_update_notice']}")
+                if startup_text == "Ready":
+                    startup_text = _LAST_UPDATE_INFO["itgmania_update_notice"]
         self.status = {
             "service_alive": True,
             "heartbeat": int(time.time()),
@@ -2054,8 +2065,8 @@ class InGameCompanionBridge:
             "job_id": 0,
             "progress_pct": 0,
             "progress_stage": "Ready",
-            "progress_text": "Ready",
-            "log_lines": ["Companion connected. Press R for Hub or S to Search."],
+            "progress_text": startup_text,
+            "log_lines": startup_logs,
             "needs_reload": False,
             "reload_token": 0,
             "reload_mode": "additions",
@@ -2437,12 +2448,42 @@ def watch_favorites_while_running(proc=None):
             except Exception:
                 pass
 
+_LAST_UPDATE_INFO = None
+
+def _run_startup_self_update():
+    """Checks for fork updates before launching ITGmania; restarts self if launcher changed."""
+    global _LAST_UPDATE_INFO
+    for arg in sys.argv[1:]:
+        if arg.startswith("--updated-sha="):
+            _LAST_UPDATE_INFO = {"updated": True, "new_sha": arg.split("=", 1)[1]}
+    if "--no-update" in sys.argv or "--post-update" in sys.argv:
+        return
+    try:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import fork_self_updater
+        info = fork_self_updater.check_and_apply_update(itg_root=ITG_ROOT)
+        _LAST_UPDATE_INFO = info
+        if info.get("updated") and info.get("launcher_changed"):
+            print("[Updater] Launcher script updated; restarting with latest version...")
+            sha_arg = f"--updated-sha={info.get('new_sha', '')}"
+            new_args = [sys.executable, str(Path(__file__).resolve())] + sys.argv[1:] + ["--post-update", sha_arg]
+            subprocess.Popen(new_args, cwd=str(DATA_DIR))
+            sys.exit(0)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"[Updater] Self-update hook skipped: {exc}")
+
 if __name__ == "__main__":
     if "--daemon" in sys.argv:
         watch_favorites_while_running(proc=None)
     elif "--gui" in sys.argv:
         run()
     else:
+        if "--launch" in sys.argv:
+            _run_startup_self_update()
         run()
         if "--launch" in sys.argv:
             if EXE_PATH.exists():

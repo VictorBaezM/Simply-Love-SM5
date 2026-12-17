@@ -68,6 +68,41 @@ if (-not $SkipCompanion) {
     Get-ChildItem -Path $compRoot -File | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination (Join-Path $ItgRoot $_.Name) -Force
     }
+
+    # Seed fork_update_state.json with the deployed commit SHA so the self-updater stays in sync
+    $headSha = ""
+    $headFile = Join-Path $RepoRoot ".git\HEAD"
+    if (Test-Path $headFile) {
+        $headTxt = (Get-Content $headFile -Raw).Trim()
+        if ($headTxt -match "^ref:\s+(.+)$") {
+            $refPath = Join-Path $RepoRoot (".git\" + ($Matches[1] -replace "/", "\"))
+            if (Test-Path $refPath) { $headSha = (Get-Content $refPath -Raw).Trim() }
+        } elseif ($headTxt -match "^[0-9a-fA-F]{40}$") {
+            $headSha = $headTxt
+        }
+    }
+    if ($headSha) {
+        $statePath = Join-Path $dataDest "fork_update_state.json"
+        $stateObj = @{
+            auto_update = $true
+            installed_sha = $headSha
+            etag = ""
+            last_checked = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            last_updated = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        }
+        if (Test-Path $statePath) {
+            try {
+                $existing = Get-Content $statePath -Raw | ConvertFrom-Json
+                if ($null -ne $existing.auto_update) { $stateObj.auto_update = [bool]$existing.auto_update }
+                if ($existing.last_itgmania_check_date) { $stateObj.last_itgmania_check_date = $existing.last_itgmania_check_date }
+                if ($existing.itgmania_latest_version) { $stateObj.itgmania_latest_version = $existing.itgmania_latest_version }
+                if ($existing.itgmania_release_url) { $stateObj.itgmania_release_url = $existing.itgmania_release_url }
+            } catch {}
+        }
+        $stateObj | ConvertTo-Json -Depth 4 | Set-Content -Path $statePath -Encoding UTF8
+        Write-Host "[Updater] Recorded deployed commit SHA $($headSha.Substring(0,8)) in fork_update_state.json." -ForegroundColor DarkCyan
+    }
+
     Write-Host "[Companion] Deployed companion tools successfully (existing Songs/, Save/, and daily_rotation_state.json untouched)." -ForegroundColor Green
 }
 

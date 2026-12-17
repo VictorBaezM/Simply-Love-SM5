@@ -11,6 +11,7 @@ This repository is a fork of [Simply-Love/Simply-Love-SM5](https://github.com/Si
 
 ### Companion Tools (`companion/`)
 - `companion/Data/itgmania_rotation_launcher.py`: Online daily rotation engine (Zenius-I-vanisher multi-difficulty simfile validator & sanitizer), real-time favorites sync daemon, and IPC bridge for `RotationManagerOverlay.lua`.
+- `companion/Data/fork_self_updater.py`: Built-in pre-launch self-updater that checks this fork's `itgmania-release` branch via GitHub ETag caching (~0.2s when up to date, skips cleanly when offline) and atomically applies new theme + companion updates before `ITGmania.exe` opens.
 - `companion/Data/rotation_gui.py` / `rotation_gui.pyw`: Desktop Tkinter GUI for configuring rotation quotas and triggering fetches.
 - `companion/Launch_ITGmania_Rotation.{bat,vbs}` & `companion/Launch_Rotation_Manager.{bat,vbs}`: Windows launchers.
 
@@ -19,7 +20,7 @@ This repository is a fork of [Simply-Love/Simply-Love-SM5](https://github.com/Si
 ITGmania itself is installed locally and **not** stored in this repository.
 
 1. **Install official ITGmania (v1.3.0 or newer)** from [itgmania/itgmania/releases](https://github.com/itgmania/itgmania/releases) (default path: `C:\Games\ITGmania`).
-2. **Clone this fork and deploy locally**:
+2. **Initial one-time deploy**:
    ```powershell
    git clone https://github.com/VictorBaezM/Simply-Love-SM5.git
    cd Simply-Love-SM5
@@ -29,14 +30,8 @@ ITGmania itself is installed locally and **not** stored in this repository.
 
 `install.ps1` cleanly replaces `Themes\Simply Love` (per upstream upgrade rules) and updates the companion scripts in `Data\` and the root folder without touching `Songs/`, `Save/`, or `Data\daily_rotation_state.json`.
 
-## Automatic Upstream Sync
+## Fully Automatic Updates (Upstream → Fork → Local PC)
 
-This fork includes [`.github/workflows/sync-upstream.yml`](./.github/workflows/sync-upstream.yml), which checks `Simply-Love/Simply-Love-SM5` (`itgmania-release`) every Monday (and can also be triggered manually in the **Actions** tab):
-- If upstream updates merge cleanly with our minimal hooks, the workflow automatically pushes the updated `itgmania-release` branch.
-- If an upstream refactor conflicts with one of the 5 hooked files, the workflow aborts cleanly and opens a GitHub Issue listing the exact conflicting file(s) and resolution steps.
-
-To pull synced updates onto your local PC:
-```powershell
-git pull
-.\install.ps1
-```
+1. **GitHub Actions (Upstream → Fork):** [`.github/workflows/sync-upstream.yml`](./.github/workflows/sync-upstream.yml) checks `Simply-Love/Simply-Love-SM5` (`itgmania-release`) every Monday (and on manual trigger). Clean merges push automatically; conflicts abort safely and open a GitHub Issue.
+2. **Built-In Launcher Self-Updater (Fork → Local PC):** Every time you launch via `Launch_ITGmania_Rotation.vbs` / `.bat`, `fork_self_updater.py` automatically downloads and applies any new commits from this fork before `ITGmania.exe` opens—no manual `git pull` or `install.ps1` needed. It also checks `itgmania/itgmania` once per day and displays a notice in the in-game Rotation Hub if a newer official ITGmania release is available.
+3. **Pausing Auto-Updates (for local dev):** Pass `--no-update` to the launcher or set `"auto_update": false` inside `C:\Games\ITGmania\Data\fork_update_state.json`.
