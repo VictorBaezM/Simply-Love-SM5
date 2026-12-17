@@ -1,0 +1,123 @@
+name: Sync Upstream Simply Love
+
+on:
+  schedule:
+    # Run every Monday at 09:00 UTC
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: itgmania-release
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream Simply-Love-SM5
+        run: |
+          git remote add upstream https://github.com/Simply-Love/Simply-Love-SM5.git
+          git fetch upstream itgmania-release --tags
+
+      - name: Check for upstream updates
+        id: check
+        run: |
+          BEHIND=$(git rev-list --count HEAD..upstream/itgmania-release)
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "Upstream commits ahead of fork: $BEHIND"
+          if [ "$BEHIND" -gt 0 ]; then
+            UPSTREAM_SHA=$(git rev-parse --short upstream/itgmania-release)
+            echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream updates into fork
+        id: merge
+        if: steps.check.outputs.behind != '0'
+        run: |
+          set +e
+          git merge --no-edit upstream/itgmania-release
+          MERGE_EXIT=$?
+          set -e
+
+          if [ "$MERGE_EXIT" -eq 0 ]; then
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+            git push origin itgmania-release
+            echo "Successfully merged and pushed upstream updates!"
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            {
+              echo "conflicts<<EOF"
+              echo "$CONFLICTS"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            git merge --abort
+            echo "Merge conflict detected in:"
+            echo "$CONFLICTS"
+          fi
+
+      - name: Open issue on merge conflict
+        if: steps.merge.outputs.status == 'conflict'
+        uses: actions/github-script@v7
+        env:
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          UPSTREAM_SHA: ${{ steps.check.outputs.upstream_sha }}
+          BEHIND_COUNT: ${{ steps.check.outputs.behind }}
+        with:
+          script: |
+            const conflicts = process.env.CONFLICTS.trim().split('\n').filter(Boolean);
+            const upstreamSha = process.env.UPSTREAM_SHA;
+            const behindCount = process.env.BEHIND_COUNT;
+            const title = `Upstream sync conflict with Simply-Love-SM5 (${upstreamSha})`;
+
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+            });
+
+            const alreadyOpen = existing.data.find(i => i.title.startsWith('Upstream sync conflict with Simply-Love-SM5'));
+            const conflictList = conflicts.map(f => `- \`${f}\``).join('\n');
+            const body = [
+              `Automatic sync with \`Simply-Love/Simply-Love-SM5\` (\`itgmania-release\` @ \`${upstreamSha}\`, ${behindCount} new commit(s)) encountered merge conflicts and was aborted cleanly.`,
+              '',
+              '### Conflicting Files',
+              conflictList,
+              '',
+              '### How to Resolve Locally',
+              '```bash',
+              'git fetch upstream itgmania-release',
+              'git merge upstream/itgmania-release',
+              '# Resolve conflicts in the file(s) listed above, then:',
+              'git add -A && git commit',
+              'git push origin itgmania-release',
+              '```',
+            ].join('\n');
+
+            if (alreadyOpen) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: alreadyOpen.number,
+                title,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }
