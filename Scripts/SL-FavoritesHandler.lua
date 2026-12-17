@@ -29,23 +29,46 @@ addOrRemoveFavorite = function(player)
             favoritesString = ""
 
         elseif favoritesString then
-            -- If song found in the player's favorites
-            local checksong = string.match(favoritesString, strPlainText(arr[3] .. "/" .. arr[4]) .. "\n")
+            -- Match either the exact pack/song path OR any pack entry for the same song folder
+            -- (so pressing F inside 'Spotify Verified - Favorites' cleanly unfavorites the song everywhere!)
+            local targetFolderLower = (arr[4] or ""):lower()
+            local keptLines = {}
+            local removedAny = false
 
-            -- Song found
-            if checksong then
-                favoritesString = string.gsub(favoritesString, strPlainText(arr[3] .. "/" .. arr[4]) .. "\n", "")
-                -- We need to now remove the song from the global list of favorites to remove
-                -- any indicators in the music wheel.
-                -- Add some error handling *just in case* the song doesn't technically exist for some reason
+            for line in favoritesString:gmatch("[^\r\n]+") do
+                local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+                if trimmed:find("^%-%-%-") then
+                    keptLines[#keptLines + 1] = trimmed
+                else
+                    local norm = trimmed:gsub("\\", "/")
+                    local slashPos = norm:match("^.*()/")
+                    local lineFolder = slashPos and norm:sub(slashPos + 1) or norm
+                    if norm:lower() == songDir:lower() or (targetFolderLower ~= "" and lineFolder:lower() == targetFolderLower) then
+                        removedAny = true
+                    else
+                        keptLines[#keptLines + 1] = trimmed
+                    end
+                end
+            end
+
+            if removedAny then
+                favoritesString = table.concat(keptLines, "\n")
+                if #favoritesString > 0 then
+                    favoritesString = favoritesString .. "\n"
+                end
                 if SONGMAN:FindSong(songDir) then
                     local song = SONGMAN:FindSong(songDir)
                     local foundIndex = FindInTable(song, SL[ToEnumShortString(player)].Favorites)
-                    table.remove(SL[ToEnumShortString(player)].Favorites, foundIndex)
+                    if foundIndex then
+                        table.remove(SL[ToEnumShortString(player)].Favorites, foundIndex)
+                    end
                 end
                 SCREENMAN:SystemMessage( songTitle .. " removed from " .. profileName .. "'s Favorites.")
                 SOUND:PlayOnce(THEME:GetPathS("", "Common invalid.ogg"))
             else
+                if #favoritesString > 0 and favoritesString:sub(-1) ~= "\n" then
+                    favoritesString = favoritesString .. "\n"
+                end
                 favoritesString = favoritesString .. arr[3] .. "/" .. arr[4] .. "\n";
                 SCREENMAN:SystemMessage(songTitle .. " added to " .. profileName .. "'s Favorites.")
                 SOUND:PlayOnce(THEME:GetPathS("", "_unlock.ogg"))

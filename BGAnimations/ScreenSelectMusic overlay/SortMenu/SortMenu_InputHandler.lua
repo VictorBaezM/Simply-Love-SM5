@@ -126,6 +126,9 @@ local input = function(event)
 					overlay:GetChild("PaneDisplayMaster"):GetChild("GetScoresRequester"):playcommand("Cancel")
 					overlay:playcommand("DirectInputToEngine")
 					SCREENMAN:SetNewScreen("ScreenReloadSongsSSM")
+				elseif focus.new_overlay == "DailyRotation" then
+					overlay:playcommand("DirectInputToEngine")
+					MESSAGEMAN:Broadcast("OpenRotationManager")
 				elseif focus.new_overlay == "ViewDownloads" then
 					-- Make sure we cancel the request if it's active before trying to switch screens.
 					-- This prevents the "Stale ActorFrame" error.

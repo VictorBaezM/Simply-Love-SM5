@@ -34,6 +34,39 @@ local af = Def.ActorFrame{
 			SCREENMAN:GetTopScreen():Cancel()
 		end
 	end,
+	OnCommand=function(self)
+		local screen = SCREENMAN:GetTopScreen()
+		if screen then
+			screen:AddInputCallback(function(event)
+				if not event or event.type ~= "InputEventType_FirstPress" then return false end
+				local btn = event.DeviceInput and event.DeviceInput.button
+				if btn == "DeviceButton_f" or event.GameButton == "Select" then
+					local overlay = SCREENMAN:GetTopScreen():GetChild("Overlay")
+					local sortMenu = overlay and overlay:GetChild("SortMenu")
+					local songSearch = overlay and overlay:GetChild("SongSearch")
+					if (sortMenu and sortMenu:GetVisible())
+						or (songSearch and songSearch:GetVisible())
+						or SL.Global.TopSearchActive
+						or SL.Global.RotationModalActive then
+						return false
+					end
+					local p = event.PlayerNumber or GAMESTATE:GetMasterPlayerNumber()
+					addOrRemoveFavorite(p)
+					local top = SCREENMAN:GetTopScreen()
+					if top and top.GetMusicWheel then
+						local wheel = top:GetMusicWheel()
+						if wheel then
+							wheel:Move(1)
+							wheel:Move(-1)
+							wheel:Move(0)
+						end
+					end
+					return true
+				end
+				return false
+			end)
+		end
+	end,
 	ReloadScreenForMemoryCardsMessageCommand=function(self, params)
 		-- Wait some time for the profile screen to finish transitioning
 		-- before reloading the screen.
@@ -87,6 +120,11 @@ local af = Def.ActorFrame{
 	LoadActor("./Leaderboard.lua"),
 
 	LoadActor("./SongSearch/default.lua"),
+
+	-- Always-visible top search bar with instant live dropdown ([S] or [Tab] or click)
+	LoadActor("./TopSearchBar.lua"),
+	-- In-game Daily Rotation & Favorites Sync manager ([R] or click or SortMenu)
+	LoadActor("./RotationManagerOverlay.lua"),
 }
 
 return af
