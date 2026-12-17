@@ -11,8 +11,8 @@ public partial class MainWindow : Window
     private readonly VersionService _versionService = new();
     private readonly UpdateService _updateService = new();
     private readonly LaunchService _launchService = new();
-    private readonly string _itgRoot;
 
+    private string _itgRoot;
     private VersionStatus _currentStatus = new();
     private bool _isBusy;
 
@@ -30,9 +30,16 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _itgRoot = PathsConfig.ResolveItgRoot();
-        SubtitleText.Text = $"Simply Love Custom Fork  ·  {_itgRoot}";
+        UpdateSubtitle();
         SourceInitialized += (_, _) => EnableDarkTitleBar();
         Loaded += async (_, _) => await RefreshVersionsAsync();
+    }
+
+    private void UpdateSubtitle()
+    {
+        SubtitleText.Text = PathsConfig.HasItgmaniaExe(_itgRoot)
+            ? $"Simply Love Custom Fork  ·  {_itgRoot}"
+            : "Simply Love Custom Fork  ·  Ready for initial setup";
     }
 
     private void EnableDarkTitleBar()
@@ -42,7 +49,6 @@ public partial class MainWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
             int enabled = 1;
-            // DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win11 / newer Win10, 19 on older Win10)
             if (DwmSetWindowAttribute(hwnd, 20, ref enabled, sizeof(int)) != 0)
             {
                 DwmSetWindowAttribute(hwnd, 19, ref enabled, sizeof(int));
@@ -55,7 +61,7 @@ public partial class MainWindow : Window
     {
         _isBusy = busy;
         CheckButton.IsEnabled = !busy;
-        PlayButton.IsEnabled = !busy;
+        PlayButton.IsEnabled = !busy && _currentStatus.IsEngineInstalled;
         UpdateButton.IsEnabled = !busy;
         UpdateProgressBar.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
         if (!showProgress)
@@ -67,8 +73,25 @@ public partial class MainWindow : Window
 
     private void ApplyLocalVersionsToUi(VersionStatus st)
     {
-        EngineInstalledText.Text = $"Installed: {st.InstalledEngineVersion}";
-        ForkInstalledText.Text = $"Installed: v{st.InstalledThemeVersion}  ·  commit {st.ShortInstalledSha}";
+        UpdateSubtitle();
+        EngineInstalledText.Text = st.IsEngineInstalled
+            ? $"Installed: {st.InstalledEngineVersion}"
+            : "Installed: Not installed";
+
+        if (st.IsForkInstalled)
+        {
+            ForkInstalledText.Text = $"Installed: v{st.InstalledThemeVersion}  ·  commit {st.ShortInstalledSha}";
+        }
+        else if (st.InstalledThemeVersion != "Not installed")
+        {
+            ForkInstalledText.Text = $"Installed: Stock Simply Love (v{st.InstalledThemeVersion})";
+        }
+        else
+        {
+            ForkInstalledText.Text = "Installed: Not installed";
+        }
+
+        PlayButton.IsEnabled = !_isBusy && st.IsEngineInstalled;
     }
 
     private void ApplyRemoteVersionsToUi(VersionStatus st)
@@ -77,10 +100,12 @@ public partial class MainWindow : Window
 
         if (st.IsOffline)
         {
-            SetBadge(EngineBadge, EngineBadgeText, "Offline", BadgeNeutralBg, BadgeNeutralFg);
-            SetBadge(ForkBadge, ForkBadgeText, "Offline", BadgeNeutralBg, BadgeNeutralFg);
+            SetBadge(EngineBadge, EngineBadgeText, st.IsEngineInstalled ? "Offline" : "Not installed", BadgeNeutralBg, BadgeNeutralFg);
+            SetBadge(ForkBadge, ForkBadgeText, st.IsForkInstalled ? "Offline" : "Not installed", BadgeNeutralBg, BadgeNeutralFg);
             UpdateButton.Visibility = Visibility.Collapsed;
-            StatusText.Text = "Offline — ready to launch local installation.";
+            StatusText.Text = st.IsEngineInstalled
+                ? "Offline — ready to launch local installation."
+                : "Offline — connect to the internet to download ITGmania and Simply Love.";
             return;
         }
 
@@ -94,7 +119,12 @@ public partial class MainWindow : Window
         }
 
         // Engine badge
-        if (st.EngineUpdateAvailable)
+        if (!st.IsEngineInstalled)
+        {
+            var verLabel = string.IsNullOrEmpty(st.LatestEngineVersion) ? "Install needed" : $"{st.LatestEngineVersion} required";
+            SetBadge(EngineBadge, EngineBadgeText, verLabel, BadgeUpdateBg, BadgeUpdateFg);
+        }
+        else if (st.EngineUpdateAvailable)
         {
             SetBadge(EngineBadge, EngineBadgeText, $"{st.LatestEngineVersion} available", BadgeUpdateBg, BadgeUpdateFg);
         }
@@ -108,7 +138,12 @@ public partial class MainWindow : Window
         }
 
         // Fork badge
-        if (st.ForkUpdateAvailable)
+        if (!st.IsForkInstalled)
+        {
+            var shaLabel = string.IsNullOrEmpty(st.ShortLatestSha) ? "Install needed" : $"Install ({st.ShortLatestSha})";
+            SetBadge(ForkBadge, ForkBadgeText, shaLabel, BadgeUpdateBg, BadgeUpdateFg);
+        }
+        else if (st.ForkUpdateAvailable)
         {
             SetBadge(ForkBadge, ForkBadgeText, $"Update ({st.ShortLatestSha})", BadgeUpdateBg, BadgeUpdateFg);
         }
@@ -121,11 +156,26 @@ public partial class MainWindow : Window
             SetBadge(ForkBadge, ForkBadgeText, "Unknown", BadgeNeutralBg, BadgeNeutralFg);
         }
 
-        // Conditional Update button: ONLY visible when an update is actually found
+        // Conditional Install / Update button: ONLY visible when installation or update is needed
         if (st.AnyUpdateAvailable)
         {
             UpdateButton.Visibility = Visibility.Visible;
-            if (st.EngineUpdateAvailable && st.ForkUpdateAvailable)
+            if (!st.IsEngineInstalled && !st.IsForkInstalled)
+            {
+                UpdateButton.Content = "Install ITGmania & Fork";
+                StatusText.Text = $"Ready to install ITGmania {st.LatestEngineVersion} and Simply Love custom fork.";
+            }
+            else if (!st.IsEngineInstalled)
+            {
+                UpdateButton.Content = $"Install ITGmania ({st.LatestEngineVersion})";
+                StatusText.Text = $"ITGmania {st.LatestEngineVersion} needs to be installed first.";
+            }
+            else if (!st.IsForkInstalled && !st.EngineUpdateAvailable)
+            {
+                UpdateButton.Content = "Install Custom Fork";
+                StatusText.Text = $"Ready to apply Simply Love custom fork ({st.ShortLatestSha}).";
+            }
+            else if (st.EngineUpdateAvailable && st.ForkUpdateAvailable)
             {
                 UpdateButton.Content = "Install Updates";
                 StatusText.Text = $"Updates available: ITGmania {st.LatestEngineVersion} and fork {st.ShortLatestSha}.";
@@ -159,7 +209,7 @@ public partial class MainWindow : Window
     {
         if (_isBusy) return;
 
-        // Populate local versions immediately so UI feels instant
+        _itgRoot = PathsConfig.ResolveItgRoot();
         _currentStatus = _versionService.ReadLocalVersions(_itgRoot);
         ApplyLocalVersionsToUi(_currentStatus);
         SetBadge(EngineBadge, EngineBadgeText, "Checking...", BadgeNeutralBg, BadgeNeutralFg);
@@ -204,50 +254,31 @@ public partial class MainWindow : Window
 
         try
         {
-            await _updateService.InstallUpdatesAsync(_currentStatus, progress);
+            _itgRoot = await _updateService.InstallUpdatesAsync(_currentStatus, progress);
             SetBusy(false, showProgress: false);
             await RefreshVersionsAsync();
         }
         catch (Exception ex)
         {
             SetBusy(false, showProgress: false);
-            StatusText.Text = $"Update failed: {ex.Message}";
-            MessageBox.Show(this, ex.Message, "Update Failed", MessageBoxButton.OK, MessageBoxImage.Warning);
+            StatusText.Text = $"Install failed: {ex.Message}";
+            MessageBox.Show(this, ex.Message, "Installation Failed", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
-    private async void PlayButton_Click(object sender, RoutedEventArgs e)
+    private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_isBusy) return;
-
-        SetBusy(true, showProgress: false);
-        var statusProgress = new Progress<string>(msg =>
-        {
-            StatusText.Text = msg;
-            if (msg.Contains("running", StringComparison.OrdinalIgnoreCase) && WindowState == WindowState.Normal)
-            {
-                WindowState = WindowState.Minimized;
-            }
-        });
+        if (_isBusy || !_currentStatus.IsEngineInstalled) return;
 
         try
         {
-            await _launchService.LaunchSessionAsync(_itgRoot, statusProgress);
+            _launchService.StartDetachedSession(_itgRoot);
+            // Purpose fulfilled — close the launcher cleanly so no background window remains
+            Application.Current.Shutdown();
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, "Launch Error", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-        finally
-        {
-            SetBusy(false, showProgress: false);
-            if (WindowState == WindowState.Minimized)
-            {
-                WindowState = WindowState.Normal;
-            }
-            StatusText.Text = _currentStatus.AnyUpdateAvailable
-                ? "ITGmania closed. Updates are available."
-                : "Ready to play.";
         }
     }
 }

@@ -5,4 +5,5 @@ __pycache__/
 launcher/bin/
 launcher/obj/
 launcher/dist/
+launcher/release-dist/
 

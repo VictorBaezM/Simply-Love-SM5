@@ -23,8 +23,8 @@ public sealed class UpdateService
 
     private static HttpClient CreateDownloadClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ITGmania-Launcher/1.0");
+        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ITGmania-Launcher/1.1");
         return client;
     }
 
@@ -33,7 +33,11 @@ public sealed class UpdateService
         return Process.GetProcessesByName("ITGmania").Length > 0;
     }
 
-    public async Task InstallUpdatesAsync(
+    /// <summary>
+    /// Installs or updates official ITGmania and/or the Simply Love custom fork.
+    /// Returns the resolved ITGmania installation root directory.
+    /// </summary>
+    public async Task<string> InstallUpdatesAsync(
         VersionStatus status,
         IProgress<UpdateProgress> progress,
         CancellationToken ct = default)
@@ -41,24 +45,31 @@ public sealed class UpdateService
         if (IsItgmaniaRunning())
             throw new InvalidOperationException("ITGmania is currently running. Please close ITGmania before installing updates.");
 
-        var stagingRoot = Path.Combine(status.ItgRoot, "Data", "_staging");
-        Directory.CreateDirectory(stagingRoot);
+        var tempStaging = Path.Combine(Path.GetTempPath(), "ITGmaniaLauncher_Staging");
+        Directory.CreateDirectory(tempStaging);
 
-        // 1. Install official ITGmania Engine update first (if available)
+        var targetItgRoot = status.ItgRoot;
+
+        // 1. Install or upgrade official ITGmania Engine first (if missing or outdated)
         if (status.EngineUpdateAvailable)
         {
-            if (string.IsNullOrWhiteSpace(status.EngineInstallerUrl))
+            // Fresh installs prefer the full installer (includes default starter songs); upgrades prefer no-songs
+            var dlUrl = !status.IsEngineInstalled ? status.EngineFreshInstallerUrl : status.EngineInstallerUrl;
+            var fileName = !status.IsEngineInstalled ? status.EngineFreshInstallerName : status.EngineInstallerName;
+
+            if (string.IsNullOrWhiteSpace(dlUrl))
                 throw new InvalidOperationException("No Windows installer asset found for the latest ITGmania release.");
 
-            var fileName = string.IsNullOrWhiteSpace(status.EngineInstallerName)
-                ? $"ITGmania-{status.LatestEngineVersion}-Windows-no-songs.exe"
-                : status.EngineInstallerName;
-            var installerPath = Path.Combine(stagingRoot, fileName);
+            if (string.IsNullOrWhiteSpace(fileName))
+                fileName = $"ITGmania-{status.LatestEngineVersion}-Windows.exe";
 
-            progress.Report(new UpdateProgress(5, $"Downloading ITGmania {status.LatestEngineVersion}..."));
-            await DownloadFileWithProgressAsync(status.EngineInstallerUrl, installerPath, 5, 50, $"Downloading ITGmania {status.LatestEngineVersion}", progress, ct);
+            var installerPath = Path.Combine(tempStaging, fileName);
 
-            progress.Report(new UpdateProgress(55, "Running official ITGmania installer (approve UAC prompt)...", IsIndeterminate: true));
+            var actionLabel = !status.IsEngineInstalled ? "Downloading ITGmania" : "Downloading ITGmania update";
+            progress.Report(new UpdateProgress(5, $"{actionLabel} {status.LatestEngineVersion}..."));
+            await DownloadFileWithProgressAsync(dlUrl, installerPath, 5, 50, $"{actionLabel} {status.LatestEngineVersion}", progress, ct);
+
+            progress.Report(new UpdateProgress(55, "Running official ITGmania installer (complete setup to continue)...", IsIndeterminate: true));
             using var proc = Process.Start(new ProcessStartInfo
             {
                 FileName = installerPath,
@@ -68,11 +79,27 @@ public sealed class UpdateService
             await proc.WaitForExitAsync(ct);
 
             try { File.Delete(installerPath); } catch { }
+
+            // Re-discover where the user installed ITGmania (registry or standard folders)
+            targetItgRoot = PathsConfig.ResolveItgRoot();
+            if (!PathsConfig.HasItgmaniaExe(targetItgRoot))
+            {
+                throw new InvalidOperationException(
+                    "ITGmania installation was not detected after the installer closed. " +
+                    "If you cancelled setup, click the install button again when ready.");
+            }
+            PathsConfig.SaveItgRoot(targetItgRoot);
         }
 
-        // 2. Apply Simply Love Fork update (always re-applied after an engine update so custom theme files stay intact)
+        // 2. Apply Simply Love Fork (always re-applied after an engine install/upgrade so custom overlays stay intact)
         if ((status.ForkUpdateAvailable || status.EngineUpdateAvailable) && !string.IsNullOrWhiteSpace(status.LatestForkSha))
         {
+            if (!PathsConfig.HasItgmaniaExe(targetItgRoot))
+                throw new InvalidOperationException($"ITGmania was not found at '{targetItgRoot}'. Install ITGmania first.");
+
+            var stagingRoot = Path.Combine(targetItgRoot, "Data", "_staging");
+            Directory.CreateDirectory(stagingRoot);
+
             var zipUrl = $"https://github.com/{PathsConfig.ForkRepo}/archive/{status.LatestForkSha}.zip";
             var zipPath = Path.Combine(stagingRoot, $"fork_{status.ShortLatestSha}.zip");
             var extractDir = Path.Combine(stagingRoot, $"fork_extract_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
@@ -113,8 +140,8 @@ public sealed class UpdateService
                 }
 
                 // Atomic swap with rollback protection
-                var themeDest = Path.Combine(status.ItgRoot, "Themes", "Simply Love");
-                Directory.CreateDirectory(Path.Combine(status.ItgRoot, "Themes"));
+                var themeDest = Path.Combine(targetItgRoot, "Themes", "Simply Love");
+                Directory.CreateDirectory(Path.Combine(targetItgRoot, "Themes"));
                 var movedOld = false;
                 try
                 {
@@ -140,9 +167,9 @@ public sealed class UpdateService
                 }
 
                 // Update companion Data scripts without touching daily_rotation_state.json or fork_update_state.json
-                progress.Report(new UpdateProgress(96, "Updating companion scripts..."));
+                progress.Report(new UpdateProgress(96, "Installing companion scripts..."));
                 var compData = Path.Combine(archiveRoot, "companion", "Data");
-                var dataDest = Path.Combine(status.ItgRoot, "Data");
+                var dataDest = Path.Combine(targetItgRoot, "Data");
                 Directory.CreateDirectory(dataDest);
                 if (Directory.Exists(compData))
                 {
@@ -153,8 +180,9 @@ public sealed class UpdateService
                     }
                 }
 
-                WriteUpdatedState(status);
-                progress.Report(new UpdateProgress(100, "Update installed successfully!"));
+                WriteUpdatedState(targetItgRoot, status);
+                PathsConfig.SaveItgRoot(targetItgRoot);
+                progress.Report(new UpdateProgress(100, "Installation complete!"));
             }
             finally
             {
@@ -163,6 +191,8 @@ public sealed class UpdateService
                 try { if (Directory.Exists(stagedTheme)) Directory.Delete(stagedTheme, recursive: true); } catch { }
             }
         }
+
+        return targetItgRoot;
     }
 
     private static async Task DownloadFileWithProgressAsync(
@@ -258,9 +288,9 @@ public sealed class UpdateService
         }
     }
 
-    private static void WriteUpdatedState(VersionStatus status)
+    private static void WriteUpdatedState(string itgRoot, VersionStatus status)
     {
-        var statePath = Path.Combine(status.ItgRoot, "Data", "fork_update_state.json");
+        var statePath = Path.Combine(itgRoot, "Data", "fork_update_state.json");
         var nowIso = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
         var payload = new Dictionary<string, object?>
         {

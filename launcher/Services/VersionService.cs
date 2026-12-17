@@ -9,14 +9,18 @@ namespace ITGmaniaLauncher.Services;
 
 public sealed class VersionStatus
 {
-    public string ItgRoot { get; init; } = "";
+    public string ItgRoot { get; set; } = "";
+    public bool IsEngineInstalled { get; set; }
     public string InstalledEngineVersion { get; set; } = "Not installed";
     public string LatestEngineVersion { get; set; } = "";
     public string EngineInstallerUrl { get; set; } = "";
     public string EngineInstallerName { get; set; } = "";
+    public string EngineFreshInstallerUrl { get; set; } = "";
+    public string EngineFreshInstallerName { get; set; } = "";
     public bool EngineUpdateAvailable { get; set; }
 
-    public string InstalledThemeVersion { get; set; } = "Unknown";
+    public bool IsForkInstalled { get; set; }
+    public string InstalledThemeVersion { get; set; } = "Not installed";
     public string InstalledForkSha { get; set; } = "";
     public string LatestForkSha { get; set; } = "";
     public string LatestForkMessage { get; set; } = "";
@@ -26,8 +30,9 @@ public sealed class VersionStatus
     public string? ErrorMessage { get; set; }
 
     public bool AnyUpdateAvailable => EngineUpdateAvailable || ForkUpdateAvailable;
+    public bool NeedsInitialInstall => !IsEngineInstalled || !IsForkInstalled;
 
-    public string ShortInstalledSha => InstalledForkSha.Length >= 8 ? InstalledForkSha[..8] : (string.IsNullOrEmpty(InstalledForkSha) ? "unknown" : InstalledForkSha);
+    public string ShortInstalledSha => InstalledForkSha.Length >= 8 ? InstalledForkSha[..8] : (string.IsNullOrEmpty(InstalledForkSha) ? "not installed" : InstalledForkSha);
     public string ShortLatestSha => LatestForkSha.Length >= 8 ? LatestForkSha[..8] : LatestForkSha;
 }
 
@@ -38,7 +43,7 @@ public sealed class VersionService
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ITGmania-Launcher/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ITGmania-Launcher/1.1");
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return client;
     }
@@ -51,6 +56,7 @@ public sealed class VersionService
         var exePath = Path.Combine(itgRoot, "Program", "ITGmania.exe");
         if (File.Exists(exePath))
         {
+            status.IsEngineInstalled = true;
             var info = FileVersionInfo.GetVersionInfo(exePath);
             var raw = !string.IsNullOrWhiteSpace(info.FileVersion)
                 ? info.FileVersion.Trim()
@@ -58,8 +64,9 @@ public sealed class VersionService
             status.InstalledEngineVersion = NormalizeDisplayVersion(raw);
         }
 
-        // 2. Read Themes\Simply Love\ThemeInfo.ini
+        // 2. Read Themes\Simply Love\ThemeInfo.ini and custom fork marker
         var themeInfoPath = Path.Combine(itgRoot, "Themes", "Simply Love", "ThemeInfo.ini");
+        var customMarkerPath = Path.Combine(itgRoot, "Themes", "Simply Love", "BGAnimations", "ScreenSelectMusic overlay", "TopSearchBar.lua");
         if (File.Exists(themeInfoPath))
         {
             try
@@ -92,6 +99,8 @@ public sealed class VersionService
             catch { }
         }
 
+        status.IsForkInstalled = File.Exists(customMarkerPath) && !string.IsNullOrEmpty(status.InstalledForkSha);
+
         return status;
     }
 
@@ -105,13 +114,21 @@ public sealed class VersionService
             var forkTask = FetchLatestForkCommitAsync(ct);
             await Task.WhenAll(engineTask, forkTask);
 
-            var (tag, installerUrl, installerName) = await engineTask;
+            var (tag, upgradeUrl, upgradeName, freshUrl, freshName) = await engineTask;
             if (!string.IsNullOrWhiteSpace(tag))
             {
                 status.LatestEngineVersion = NormalizeDisplayVersion(tag);
-                status.EngineInstallerUrl = installerUrl;
-                status.EngineInstallerName = installerName;
-                if (status.InstalledEngineVersion != "Not installed")
+                status.EngineInstallerUrl = upgradeUrl;
+                status.EngineInstallerName = upgradeName;
+                status.EngineFreshInstallerUrl = freshUrl;
+                status.EngineFreshInstallerName = freshName;
+
+                if (!status.IsEngineInstalled)
+                {
+                    // Fresh machine: official ITGmania must be installed
+                    status.EngineUpdateAvailable = !string.IsNullOrEmpty(freshUrl) || !string.IsNullOrEmpty(upgradeUrl);
+                }
+                else
                 {
                     status.EngineUpdateAvailable = CompareVersions(tag, status.InstalledEngineVersion) > 0;
                 }
@@ -122,7 +139,7 @@ public sealed class VersionService
             {
                 status.LatestForkSha = remoteSha;
                 status.LatestForkMessage = commitMsg;
-                status.ForkUpdateAvailable = !string.Equals(
+                status.ForkUpdateAvailable = !status.IsForkInstalled || !string.Equals(
                     remoteSha,
                     status.InstalledForkSha,
                     StringComparison.OrdinalIgnoreCase);
@@ -141,7 +158,7 @@ public sealed class VersionService
         return status;
     }
 
-    private static async Task<(string Tag, string InstallerUrl, string InstallerName)> FetchLatestEngineReleaseAsync(CancellationToken ct)
+    private static async Task<(string Tag, string UpgradeUrl, string UpgradeName, string FreshUrl, string FreshName)> FetchLatestEngineReleaseAsync(CancellationToken ct)
     {
         var url = $"https://api.github.com/repos/{PathsConfig.EngineRepo}/releases/latest";
         using var resp = await Http.GetAsync(url, ct);
@@ -151,31 +168,38 @@ public sealed class VersionService
         var root = doc.RootElement;
 
         var tag = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "").Trim() : "";
-        var installerUrl = "";
-        var installerName = "";
+        var upgradeUrl = "";
+        var upgradeName = "";
+        var freshUrl = "";
+        var freshName = "";
 
         if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
         {
-            // Prefer the Windows-no-songs installer so existing song packs aren't duplicated
             foreach (var asset in assets.EnumerateArray())
             {
                 var name = asset.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
                 var dl = asset.TryGetProperty("browser_download_url", out var uEl) ? (uEl.GetString() ?? "") : "";
-                if (name.Contains("Windows-no-songs", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !name.Contains("Windows", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (name.Contains("no-songs", StringComparison.OrdinalIgnoreCase))
                 {
-                    installerUrl = dl;
-                    installerName = name;
-                    break;
+                    upgradeUrl = dl;
+                    upgradeName = name;
                 }
-                if (string.IsNullOrEmpty(installerUrl) && name.Contains("Windows", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                else
                 {
-                    installerUrl = dl;
-                    installerName = name;
+                    freshUrl = dl;
+                    freshName = name;
                 }
             }
         }
 
-        return (tag, installerUrl, installerName);
+        // Fallbacks if only one Windows asset exists
+        if (string.IsNullOrEmpty(upgradeUrl)) { upgradeUrl = freshUrl; upgradeName = freshName; }
+        if (string.IsNullOrEmpty(freshUrl)) { freshUrl = upgradeUrl; freshName = upgradeName; }
+
+        return (tag, upgradeUrl, upgradeName, freshUrl, freshName);
     }
 
     private static async Task<(string Sha, string Message)> FetchLatestForkCommitAsync(CancellationToken ct)

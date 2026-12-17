@@ -1,0 +1,64 @@
+name: Build & Release ITGmania Launcher
+
+on:
+  push:
+    tags:
+      - 'launcher-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. launcher-v1.1.0)'
+        required: true
+        default: 'launcher-v1.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish standalone self-contained ITGmaniaLauncher.exe
+        run: |
+          dotnet publish launcher/ITGmaniaLauncher.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o release-out
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $exePath = "release-out/ITGmaniaLauncher.exe"
+          $notes = @"
+          ## ITGmania Custom Fork Launcher ($tag)
+
+          Download **`ITGmaniaLauncher.exe`** below—no .NET runtime or Git installation required.
+
+          ### First-Time Setup
+          1. Run `ITGmaniaLauncher.exe`.
+          2. Click **Install ITGmania & Fork** to download and install official ITGmania plus this Simply Love custom fork automatically.
+          3. Click **Play ITGmania** (the launcher hands off your session and closes automatically).
+          "@
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exePath --clobber
+          } else {
+            gh release create $tag $exePath --title "ITGmania Launcher $tag" --notes $notes --latest
+          }
