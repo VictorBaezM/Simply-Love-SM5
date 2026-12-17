@@ -99,7 +99,8 @@ if (-not $SkipCompanion) {
                 if ($existing.itgmania_release_url) { $stateObj.itgmania_release_url = $existing.itgmania_release_url }
             } catch {}
         }
-        $stateObj | ConvertTo-Json -Depth 4 | Set-Content -Path $statePath -Encoding UTF8
+        $jsonOut = ($stateObj | ConvertTo-Json -Depth 4) + "`n"
+        [System.IO.File]::WriteAllText($statePath, $jsonOut, [System.Text.UTF8Encoding]::new($false))
         Write-Host "[Updater] Recorded deployed commit SHA $($headSha.Substring(0,8)) in fork_update_state.json." -ForegroundColor DarkCyan
     }
 

@@ -78,7 +78,7 @@ def load_update_state(state_file=STATE_FILE):
     }
     if state_file.exists():
         try:
-            raw = json.loads(state_file.read_text(encoding="utf-8"))
+            raw = json.loads(state_file.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
                 default_state.update(raw)
         except Exception:
