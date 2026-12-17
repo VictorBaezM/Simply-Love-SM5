@@ -39,7 +39,7 @@ THEME_DEST = ITG_ROOT / "Themes" / "Simply Love"
 STAGING_DIR = DATA_DIR / "_staging"
 STATE_FILE = DATA_DIR / "fork_update_state.json"
 
-EXCLUDE_THEME_DIRS = {".git", ".github", "companion"}
+EXCLUDE_THEME_DIRS = {".git", ".github", "companion", "launcher"}
 EXCLUDE_THEME_FILES = {
     ".gitignore",
     ".gitattributes",
